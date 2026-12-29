@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Nova Chat</title>
+<style>
+:root{color-scheme:light;--bg:#fff;--side:#f9f9f9;--fg:#0d0d0d;--soft:#f0f0f0;--line:#ddd;--muted:#666}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#212121;--side:#171717;--fg:#ececec;--soft:#303030;--line:#444;--muted:#aaa}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;height:100vh;height:100dvh;display:flex;background:var(--bg);color:var(--fg);font:16px/1.6 system-ui,sans-serif}
+button,select,textarea,input{font:inherit;color:inherit}
+button,select{border:0;background:none;border-radius:10px;padding:6px 10px;cursor:pointer}
+button:hover,select:hover{background:var(--soft)}option{background:var(--bg)}
+aside{width:260px;background:var(--side);padding:10px;display:flex;flex-direction:column;gap:4px;overflow:auto}
+aside button{text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:none}
+aside .active{background:var(--soft)}#list{flex:1;display:flex;flex-direction:column}
+main{flex:1;display:flex;flex-direction:column;min-width:0}
+header{display:flex;gap:8px;align-items:center;justify-content:space-between;padding:calc(8px + env(safe-area-inset-top)) 8px 8px;flex-wrap:wrap}
+.seg{background:var(--soft);border-radius:999px;padding:3px}.seg button{border-radius:999px;padding:3px 18px}
+.seg [aria-pressed=true]{background:var(--bg);box-shadow:0 1px 3px #0003}
+#model{max-width:200px}#menu{display:none}
+#log{flex:1;overflow:auto;padding:0 16px}
+.col{max-width:768px;margin:0 auto;width:100%}
+.user{margin:20px 0 20px auto;width:fit-content;max-width:80%;background:var(--soft);padding:10px 18px;border-radius:22px;white-space:pre-wrap;overflow-wrap:anywhere}
+.assistant{margin:20px 0;overflow-wrap:anywhere}
+pre{background:#0d0d0d;color:#eee;padding:12px;border-radius:12px;overflow:auto}
+pre code{display:block}.copy{float:right;color:#bbb;font-size:13px}
+h1{font-size:28px;font-weight:500;text-align:center;margin-top:28vh}
+footer{padding:8px 16px calc(8px + env(safe-area-inset-bottom))}
+#box{display:flex;align-items:flex-end;gap:6px;border:1px solid var(--line);border-radius:28px;padding:8px}
+textarea{flex:1;border:0;background:none;resize:none;max-height:200px;padding:6px 8px}
+textarea:focus{outline:0}#box:focus-within{border-color:var(--muted)}
+#send,#send:hover{background:var(--fg);color:var(--bg);border-radius:999px;width:38px;height:38px;padding:0;flex:none;font-size:22px;font-weight:700;line-height:1}
+#status{color:#d9534f;text-align:center;min-height:1.6em;font-size:14px}
+dialog{background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:16px}
+dialog input{background:var(--soft);border:0;border-radius:8px;padding:8px;width:260px;max-width:70vw}
+@media(max-width:700px){aside{display:none;position:fixed;inset:0 auto 0 0;z-index:2}body.open aside{display:flex}#menu{display:block}}
+</style>
+</head>
+<body>
+<aside>
+  <button id="new">✎ Neuer Chat</button>
+  <div id="list"></div>
+  <button id="keyBtn">🔑 API-Key</button>
+</aside>
+<main>
+  <header>
+    <button id="menu" aria-label="Menü">☰</button>
+    <strong>✦ Nova Chat</strong>
+    <div class="seg"><button data-mode="chat" aria-pressed="true">Chat</button><button data-mode="work" aria-pressed="false">Work</button></div>
+    <select id="model" aria-label="Modell"></select>
+  </header>
+  <div id="log" aria-live="polite"></div>
+  <footer class="col">
+    <div id="status" role="alert"></div>
+    <div id="chip" hidden></div>
+    <div id="box">
+      <button id="attach" hidden aria-label="Textdatei anhängen">＋</button>
+      <input id="pick" type="file" accept=".txt,.md,.csv,.json,.js,.py,.html,.css" hidden>
+      <textarea id="input" rows="1" placeholder="Stelle irgendeine Frage" aria-label="Nachricht"></textarea>
+      <button id="send" aria-label="Senden" title="Senden">↑</button>
+    </div>
+  </footer>
+</main>
+<dialog id="dlg"><form method="dialog">
+  <p>Anbieter <select id="base"><option value="https://openrouter.ai/api/v1">OpenRouter</option><option value="https://api.openai.com/v1">OpenAI</option></select></p>
+  <p>API-Key (bleibt nur bis zum Neuladen im Speicher)</p>
+  <input id="key" type="password" autocomplete="off">
+  <button>OK</button>
+</form></dialog>
+<script>
+const $ = id => document.getElementById(id);
+const log = $('log'), input = $('input'), model = $('model');
+const SYSTEM = {
+  chat: 'Du bist ein freundlicher Assistent. Antworte natürlich und knapp, in der Sprache des Nutzers.',
+  work: 'Du bist im Work-Modus. Behandle die Nachricht als Arbeitsauftrag: nenne kurz deinen Plan, liefere dann das vollständige, strukturierte Ergebnis und am Ende Annahmen und offene Punkte. Frage nur nach, wenn ohne die Angabe nichts Sinnvolles möglich ist. Antworte in der Sprache des Nutzers.'
+};
+let chats = [], current = null, mode = 'chat', ctrl = null, file = null;
+
+const node = (tag, text = '') => { const e = document.createElement(tag); e.textContent = text; return e; };
+const status = text => $('status').textContent = text;
+const hdr = extra => ({ ...extra, ...($('key').value && { Authorization: `Bearer ${$('key').value.trim()}` }) });
+const NET = 'Keine Verbindung: Internet prüfen oder der Anbieter blockiert den Browser.';
+const explain = s => ({ 400: 'Anfrage abgelehnt. Wähle ein Chat-Modell.', 402: 'Kein Guthaben.', 401: 'API-Key fehlt oder ist ungültig.', 404: 'Modell nicht verfügbar.', 429: 'Limit erreicht oder kein Guthaben.', 502: 'Anbieter nicht erreichbar.' }[s] || `Fehler ${s}`);
+
+// Markdown ohne innerHTML
+function inline(el, s) {
+  for (const t of s.split(/(\*\*[^*]+\*\*|`[^`]+`)/)) {
+    if (/^\*\*.+\*\*$/.test(t)) el.append(node('strong', t.slice(2, -2)));
+    else if (/^`.+`$/.test(t)) el.append(node('code', t.slice(1, -1)));
+    else el.append(t);
+  }
+  return el;
+}
+function md(el, text) {
+  el.replaceChildren();
+  text.split('```').forEach((part, i) => {
+    if (i % 2) {
+      const code = part.replace(/^.*\n/, '');
+      const pre = node('pre'), b = node('button', 'Kopieren');
+      b.className = 'copy';
+      b.onclick = () => navigator.clipboard.writeText(code).then(() => b.textContent = 'Kopiert');
+      pre.append(b, node('code', code));
+      return el.append(pre);
+    }
+    let list = null;
+    for (const line of part.split('\n')) {
+      const li = line.match(/^\s*([-*]|\d+\.)\s+(.*)/), h = line.match(/^#{1,6}\s+(.*)/);
+      if (li) {
+        const tag = /\d/.test(li[1]) ? 'OL' : 'UL';
+        if (list?.tagName !== tag) { el.append(list = node(tag)); if (tag === 'OL') list.start = parseInt(li[1]); }
+        list.append(inline(node('li'), li[2]));
+      } else if (line.trim()) {
+        list = null;
+        el.append(inline(node(h ? 'h3' : 'p'), h ? h[1] : line));
+      }
+    }
+  });
+}
+function save(text) {
+  const a = node('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: 'text/markdown' }));
+  a.download = 'ergebnis.md'; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+function render() {
+  const col = node('div'); col.className = 'col';
+  if (!current?.messages.length) col.append(node('h1', mode === 'chat' ? 'Womit kann ich helfen?' : 'Woran arbeiten wir?'));
+  for (const m of current?.messages || []) {
+    const d = node('div'); d.className = m.role;
+    if (m.role === 'user') d.textContent = m.show;
+    else {
+      md(d, m.content || '…');
+      if (m.mode === 'work' && m.content && !ctrl) {
+        const b = node('button', '⬇ Als Datei speichern'); b.onclick = () => save(m.content); d.append(b);
+      }
+    }
+    col.append(d);
+  }
+  log.replaceChildren(col);
+  $('list').replaceChildren(...chats.map(c => {
+    const b = node('button', c.title); b.className = c === current ? 'active' : '';
+    b.onclick = () => open(c); return b;
+  }));
+}
+function open(chat) { ctrl?.abort(); current = chat; document.body.classList.remove('open'); status(''); render(); }
+function setFile(f) { file = f; $('chip').hidden = !f; $('chip').textContent = f ? '📎 ' + f.name + ' (klicken zum Entfernen)' : ''; }
+
+async function send() {
+  const text = input.value.trim();
+  if (ctrl || !text) return;
+  if (!model.value) return status('Bitte oben ein Modell wählen.');
+  if (!current) chats.unshift(current = { title: text.slice(0, 32), messages: [] });
+  const chat = current, used = file, c = ctrl = new AbortController();
+  const user = { role: 'user', content: used ? `${text}\n\nDatei ${used.name}:\n${used.text}` : text, show: used ? `${text}\n📎 ${used.name}` : text };
+  const answer = { role: 'assistant', content: '', mode };
+  const messages = [{ role: 'system', content: SYSTEM[mode] }, ...[...chat.messages, user].map(({ role, content }) => ({ role, content }))];
+  chat.messages.push(user, answer);
+  input.value = ''; input.style.height = 'auto'; setFile(null); status('');
+  $('send').textContent = '■'; $('send').title = $('send').ariaLabel = 'Stopp'; log.setAttribute('aria-busy', 'true');
+  render(); log.scrollTop = log.scrollHeight;
+  let timer;
+  const wait = () => { clearTimeout(timer); timer = setTimeout(() => c.abort('timeout'), 120000); };
+  try {
+    wait();
+    const res = await fetch($('base').value + '/chat/completions', { method: 'POST', signal: c.signal, headers: hdr({ 'Content-Type': 'application/json' }), body: JSON.stringify({ model: model.value, messages, stream: true }) });
+    if (!res.ok) throw Error(explain(res.status));
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buf = '', done = false;
+    for (;;) {
+      const r = await reader.read();
+      if (r.done) break;
+      wait();
+      const lines = (buf += r.value).split('\n'); buf = lines.pop();
+      for (const l of lines) {
+        if (!l.startsWith('data:')) continue;
+        const d = l.slice(5).trim();
+        if (d === '[DONE]') { done = true; continue; }
+        const j = JSON.parse(d);
+        if (j.error) throw Error(j.error.message);
+        answer.content += j.choices?.[0]?.delta?.content || '';
+        if (j.choices?.[0]?.finish_reason) done = true;
+      }
+      if (current === chat) {
+        const bottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+        md(log.firstChild.lastChild, answer.content || '…');
+        if (bottom) log.scrollTop = log.scrollHeight;
+      }
+    }
+    if (!done) throw Error('Die Antwort wurde unterbrochen.');
+  } catch (e) {
+    if (c.signal.reason === 'timeout') status('Das Modell antwortet zu langsam.');
+    else if (!c.signal.aborted) status(e instanceof TypeError ? NET : e.message);
+  }
+  clearTimeout(timer);
+  if (!answer.content) { // nichts erhalten: Nachricht zurück ins Eingabefeld
+    chat.messages.splice(chat.messages.indexOf(user), 2);
+    input.value = text; setFile(used);
+  }
+  ctrl = null; $('send').textContent = '↑'; $('send').title = $('send').ariaLabel = 'Senden'; log.removeAttribute('aria-busy');
+  render();
+}
+
+async function loadModels() {
+  status('');
+  try {
+    const r = await fetch($('base').value + '/models', { headers: hdr() });
+    if (!r.ok) throw Error(explain(r.status));
+    const ids = (await r.json()).data.map(m => m.id).filter(id => !/embed|whisper|tts|dall-e|image|audio|realtime|moderation|transcribe|sora/.test(id)).sort((a, b) => b.endsWith(':free') - a.endsWith(':free') || a.localeCompare(b));
+    model.replaceChildren(new Option('Modell wählen', ''), ...ids.map(id => new Option(id)));
+    if (!ids.length) status('Keine Modelle gefunden.');
+  } catch (e) {
+    model.replaceChildren(new Option('Keine Modelle', ''));
+    status(e instanceof TypeError ? NET : e.message);
+  }
+}
+
+$('send').onclick = () => ctrl ? ctrl.abort() : send();
+input.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } };
+input.oninput = () => { input.style.height = 'auto'; input.style.height = input.scrollHeight + 'px'; };
+$('new').onclick = () => { open(null); input.focus(); };
+$('menu').onclick = () => document.body.classList.toggle('open');
+$('keyBtn').onclick = () => $('dlg').showModal();
+$('dlg').onclose = loadModels;
+$('base').onchange = () => $('key').value = '';
+document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => {
+  mode = b.dataset.mode;
+  document.querySelectorAll('[data-mode]').forEach(x => x.setAttribute('aria-pressed', x === b));
+  $('attach').hidden = mode !== 'work';
+  if (mode === 'chat') setFile(null);
+  input.placeholder = mode === 'chat' ? 'Stelle irgendeine Frage' : 'Beschreibe deine Aufgabe';
+  if (!ctrl) render();
+});
+$('attach').onclick = () => $('pick').click();
+$('chip').onclick = () => setFile(null);
+$('pick').onchange = async () => {
+  const f = $('pick').files[0];
+  $('pick').value = '';
+  if (!f) return;
+  if (f.size > 200000) return status('Datei zu groß (maximal 200 KB).');
+  setFile({ name: f.name, text: await f.text() });
+};
+render(); loadModels();
+</script>
+</body>
+</html>
